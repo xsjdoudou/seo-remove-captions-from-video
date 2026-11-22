@@ -101,7 +101,7 @@ export default function App({ initialRoute = '/' }: { initialRoute?: string }) {
         {route === '/privacy' && <PrivacyPage />}
         {route === '/terms' && <TermsPage />}
       </main>
-      <Footer onNavigate={navigate} />
+      <Footer onNavigate={navigate} isHome={route === '/'} />
     </div>
   )
 }

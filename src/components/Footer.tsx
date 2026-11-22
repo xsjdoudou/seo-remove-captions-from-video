@@ -2,7 +2,7 @@ import { NavLink } from './Navbar'
 import { LogoIcon } from './icons'
 import { CONTACT_EMAIL, SITE_NAME, SITE_TAGLINE } from '../config'
 
-export default function Footer({ onNavigate }: { onNavigate: (to: string) => void }) {
+export default function Footer({ onNavigate, isHome = false }: { onNavigate: (to: string) => void; isHome?: boolean }) {
   return (
     <footer className="footer">
       <div className="footer__inner">
@@ -41,6 +41,9 @@ export default function Footer({ onNavigate }: { onNavigate: (to: string) => voi
         <a href="https://www.aiwizard.ai/" target="_blank" rel="noopener" title="remove text from video on aiwizard">
           <img src="https://www.aiwizard.ai/badges/featured-on-aiwizard-dark.svg" alt="remove text from video featured on aiwizard, the AI tools directory" width="250" height="54" />
         </a>
+        {isHome && (
+          <a href="https://dang.ai" target="_blank" rel="dofollow noopener" style={{ display: 'inline-block', textDecoration: 'none' }}><img src="https://assets.dang.ai/badges/dang-verified-dark.png" alt="Verified on DANG!" width="260" height="94" style={{ display: 'block', width: '260px', maxWidth: '100%', height: 'auto', border: 0, outline: 'none', textDecoration: 'none' }} /></a>
+        )}
       </div>
       <p className="footer__legal">
         © {new Date().getFullYear()} {SITE_NAME}. Only upload videos you own or have permission to edit.
