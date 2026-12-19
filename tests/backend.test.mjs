@@ -69,6 +69,30 @@ test('sweep retains anonymous and signed-in records after files expire, then rem
   }
 })
 
+test('sweep removes segmented inputs and outputs with the logical job', async (t) => {
+  const dir = await fsp.mkdtemp(path.join(os.tmpdir(), 'segmented-retention-test-'))
+  t.after(() => fsp.rm(dir, { recursive: true, force: true }))
+  const old = Date.now() - 31 * 86_400_000
+  const files = ['source.mp4', 'source.720.mp4', 'source.part-0000.mp4', 'result.part-0000.mp4', 'result.mp4']
+    .map((name) => path.join(dir, name))
+  await Promise.all(files.map((file) => fsp.writeFile(file, 'video')))
+  const jobs = [{
+    id: 'segmented', token: 'a'.repeat(24), status: 'completed', createdAt: old, updatedAt: old,
+    sourcePath: files[0], processingSourcePath: files[1], resultPath: files[4],
+    segments: [{ index: 0, inputPath: files[2], resultPath: files[3] }],
+  }]
+  const store = {
+    list: () => [...jobs],
+    update: (id, patch) => Object.assign(jobs.find((job) => job.id === id), patch),
+    delete: (id) => jobs.splice(jobs.findIndex((job) => job.id === id), 1),
+    findByToken: () => null,
+    flush: async () => {},
+  }
+  await sweep({ retentionMs: 30 * 86_400_000, recordRetentionMs: 30 * 86_400_000,
+    sourceDir: path.join(dir, 'sources'), resultDir: path.join(dir, 'results') }, store)
+  for (const file of files) await assert.rejects(fsp.access(file), { code: 'ENOENT' })
+})
+
 test('sanitizeFilename strips directory components', () => {
   assert.equal(sanitizeFilename('../../etc/passwd.mp4'), 'passwd.mp4')
   assert.equal(sanitizeFilename('/absolute/path/clip.mp4'), 'clip.mp4')

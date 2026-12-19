@@ -9,6 +9,10 @@ import fsp from 'node:fs/promises'
 import path from 'node:path'
 
 const execFileAsync = promisify(execFile)
+
+/** Tencent's SmartErase input limit. The comparison is deliberately strict: a
+ * clip exactly at the limit is rejected and encoded again at a shorter duration. */
+export const SEGMENT_LIMIT_BYTES = 20 * 1024 * 1024
 // 腾讯云 MPS 接受的容器格式里，挑了浏览器也能直接 <video> 播放/常见的那些。
 // 键是扩展名，值是回给浏览器的 Content-Type。
 export const ALLOWED_EXTENSIONS = Object.freeze({
@@ -99,15 +103,17 @@ export async function probeVideo(filePath) {
   try {
     const { stdout } = await execFileAsync('ffprobe', [
       '-v', 'error', '-select_streams', 'v:0',
-      '-show_entries', 'stream=width,height:format=duration',
+      '-show_entries', 'stream=width,height,r_frame_rate:format=duration',
       '-of', 'json', '-protocol_whitelist', 'file', '-i', filePath,
     ], { timeout: 20_000, maxBuffer: 1024 * 64 })
     const data = JSON.parse(stdout)
     const width = Number(data.streams?.[0]?.width)
     const height = Number(data.streams?.[0]?.height)
+    const [rateNumerator, rateDenominator] = String(data.streams?.[0]?.r_frame_rate || '').split('/').map(Number)
     const duration = Number(data.format?.duration)
     if (!Number.isSafeInteger(width) || width <= 0 || !Number.isSafeInteger(height) || height <= 0) return null
-    return { width, height, duration: Number.isFinite(duration) && duration > 0 ? duration : null }
+    const frameRate = rateNumerator > 0 && rateDenominator > 0 ? rateNumerator / rateDenominator : null
+    return { width, height, duration: Number.isFinite(duration) && duration > 0 ? duration : null, frameRate }
   } catch {
     return null
   }
@@ -131,5 +137,113 @@ export async function transcodeResolution(source, target, maxBytes, shortEdge) {
   } catch (err) {
     await fsp.rm(temporary, { force: true }).catch(() => {})
     throw err
+  }
+}
+
+/**
+ * Encode a source into chronological clips whose actual files are strictly
+ * smaller than maxBytes. Re-encoding makes every boundary independent of the
+ * source keyframe layout and gives concatVideos compatible audio/video streams.
+ */
+export async function splitVideo(source, outputDir, prefix, maxBytes = SEGMENT_LIMIT_BYTES) {
+  if (!Number.isSafeInteger(maxBytes) || maxBytes < 1024) throw new Error('Invalid segment size limit')
+  const stat = await fsp.stat(source)
+  if (!stat.isFile() || stat.size === 0) throw new Error('Source video is empty')
+  const metadata = await probeVideo(source)
+  if (!metadata?.duration) throw new Error('Could not determine source video duration')
+
+  await fsp.mkdir(outputDir, { recursive: true })
+  const initialCount = Math.max(2, Math.ceil(stat.size / (maxBytes * 0.72)))
+  const frameDuration = metadata.frameRate ? 1 / metadata.frameRate : 0
+  const estimatedDuration = metadata.duration / initialCount
+  const initialDuration = frameDuration
+    ? Math.max(frameDuration, Math.floor(estimatedDuration / frameDuration) * frameDuration)
+    : estimatedDuration
+  const outputs = []
+  const temporaryPaths = new Set()
+  let start = 0
+  let index = 0
+  const minimumDuration = frameDuration ? frameDuration * 0.5 : 0.02
+  const epsilon = frameDuration ? frameDuration * 0.1 : Math.max(0.000001, metadata.duration * 0.000001)
+
+  try {
+    while (start < metadata.duration - epsilon) {
+      let duration = Math.min(metadata.duration - start, initialDuration)
+      let encoded = false
+      while (!encoded) {
+        if (duration < minimumDuration) throw new Error('Could not create a segment below the size limit')
+        const finalPath = path.join(outputDir, `${prefix}.part-${String(index).padStart(4, '0')}.mp4`)
+        const temporary = `${finalPath}.tmp.mp4`
+        temporaryPaths.add(temporary)
+        await fsp.rm(temporary, { force: true }).catch(() => {})
+        // ffmpeg includes the frame at exactly -t. The logical boundaries are
+        // frame-aligned; stop half a frame before one so that boundary frame is
+        // emitted only by the following clip.
+        const encodeDuration = duration > frameDuration * 1.1
+          ? duration - frameDuration * 0.5
+          : duration
+        await execFileAsync('ffmpeg', [
+          '-v', 'error', '-nostdin', '-y', '-protocol_whitelist', 'file,pipe',
+          '-ss', String(start), '-i', source, '-t', String(encodeDuration),
+          '-map', '0:v:0', '-map', '0:a?',
+          '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '20',
+          '-c:a', 'aac', '-movflags', '+faststart', temporary,
+        ], { timeout: 30 * 60_000, maxBuffer: 1024 * 64 })
+        const encodedStat = await fsp.stat(temporary)
+        if (encodedStat.size === 0) throw new Error('Encoded segment is empty')
+        if (encodedStat.size >= maxBytes) {
+          await fsp.rm(temporary, { force: true })
+          if (frameDuration && duration <= frameDuration * 1.01) {
+            throw new Error('Could not create a segment below the size limit')
+          }
+          duration = frameDuration
+            ? Math.max(frameDuration, Math.floor((duration / 2) / frameDuration) * frameDuration)
+            : duration / 2
+          continue
+        }
+        await fsp.rename(temporary, finalPath)
+        temporaryPaths.delete(temporary)
+        outputs.push({ index, path: finalPath, bytes: encodedStat.size, startSeconds: start, durationSeconds: duration })
+        encoded = true
+      }
+      start += duration
+      index += 1
+    }
+  } catch (err) {
+    await Promise.all([...temporaryPaths].map((file) => fsp.rm(file, { force: true }).catch(() => {})))
+    await Promise.all(outputs.map((item) => fsp.rm(item.path, { force: true }).catch(() => {})))
+    throw err
+  }
+
+  if (outputs.length < 2) {
+    await Promise.all(outputs.map((item) => fsp.rm(item.path, { force: true }).catch(() => {})))
+    throw new Error('Video does not require segmentation')
+  }
+  return outputs
+}
+
+/** Concatenate uniformly encoded segment outputs into an atomically published MP4. */
+export async function concatVideos(inputs, target) {
+  if (!Array.isArray(inputs) || inputs.length === 0) throw new Error('No segment outputs to concatenate')
+  const temporary = `${target}.tmp.mp4`
+  const listFile = `${target}.concat.txt`
+  try {
+    await fsp.mkdir(path.dirname(target), { recursive: true })
+    const list = inputs.map((input) => `file '${String(input).replace(/'/g, "'\\''")}'`).join('\n') + '\n'
+    await fsp.writeFile(listFile, list, { mode: 0o600 })
+    await execFileAsync('ffmpeg', [
+      '-v', 'error', '-nostdin', '-y', '-protocol_whitelist', 'file,pipe',
+      '-f', 'concat', '-safe', '0', '-i', listFile,
+      '-c', 'copy', '-movflags', '+faststart', temporary,
+    ], { timeout: 30 * 60_000, maxBuffer: 1024 * 64 })
+    const stat = await fsp.stat(temporary)
+    if (stat.size === 0) throw new Error('Concatenated video is empty')
+    await fsp.rename(temporary, target)
+    return { path: target, bytes: stat.size }
+  } catch (err) {
+    await fsp.rm(temporary, { force: true }).catch(() => {})
+    throw err
+  } finally {
+    await fsp.rm(listFile, { force: true }).catch(() => {})
   }
 }

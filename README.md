@@ -35,7 +35,7 @@ src/              前端（React 19 + Vite 7 + TS），构建期预渲染成静�
 scripts/
   erase-api.mjs   后端 HTTP 层（独立进程 + vite 中间件两用）
   auth.mjs        校验 Google ID token + 签发/校验会话 cookie
-  pipeline.mjs    任务流水线：提交 → 轮询 → 下载成片
+  pipeline.mjs    任务流水线：必要时分段 → 提交/轮询/下载 → 合并成片
   tencent.mjs     腾讯云客户端的 Node 包装（子进程调下面那两个 python）
   tencent_smart_erase.py   TC3 签名 + ProcessMedia/DescribeTaskDetail + COS 签名
   tencent_smart_erase_region.py  框选模式：SubtitleEraseMethod=custom + CustomAreas
@@ -61,7 +61,8 @@ data/             上传、成片、jobs.json、users.json、session-secret（�
 
 需要 Node ≥ 20.19、Python 3（装了 `requests`），以及包含 `ffprobe`、
 `ffmpeg`、libx264 和 AAC 编码器的 FFmpeg。计费需要 ffprobe 检测视频；
-选择较低分辨率时需要 ffmpeg 转码。部署服务器也必须安装这些依赖，例如
+选择较低分辨率和处理 ≥20 MiB 的输入时需要 ffmpeg 转码，后者会自动切成
+严格小于 20 MiB 的片段并在处理后合并。部署服务器也必须安装这些依赖，例如
 Ubuntu 可运行 `sudo apt install ffmpeg`，并用 `ffmpeg -encoders` 检查编码器。
 
 分辨率计费按视频短边计算：不超过 720 像素为 1 倍，721–1080 为 2 倍，

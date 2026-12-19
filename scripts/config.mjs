@@ -179,6 +179,7 @@ export function describeConfig(config) {
   const lines = [
     `data dir            ${config.dataDir}`,
     `max upload          ${(config.maxUploadBytes / 1024 / 1024).toFixed(0)} MB`,
+    `Tencent segment     20 MiB (larger inputs are split automatically)`,
     `max duration        ${config.maxDurationSeconds || 'unlimited'} s`,
     `retention           ${(config.retentionMs / 3600_000).toFixed(1)} h files / ${(config.recordRetentionMs / 86_400_000).toFixed(0)} d records`,
     `rate limit          ${config.rateLimitConcurrent} concurrent / ${config.rateLimitDaily} per day per IP or account`,

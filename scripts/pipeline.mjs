@@ -13,7 +13,7 @@ import { createWriteStream } from 'node:fs'
 
 import { submitTask, queryTask, SmartEraseError } from './tencent.mjs'
 import { ACTIVE_STATUSES } from './store.mjs'
-import { transcodeResolution } from './media.mjs'
+import { concatVideos, SEGMENT_LIMIT_BYTES, splitVideo, transcodeResolution } from './media.mjs'
 
 /** 连续多少次可重试的失败之后放弃。5 次 × 退避 ≈ 几分钟，够熬过一般的抖动。 */
 const MAX_RETRYABLE_FAILURES = 5
@@ -88,12 +88,12 @@ export class Pipeline {
   }
 
   async #run(jobId) {
-    const job = this.#store.get(jobId)
+    let job = this.#store.get(jobId)
     if (!job) return
 
     let taskId = job.taskId ?? null
 
-    if (!taskId) {
+    if (!taskId && !job.segments) {
       if (['720', '1080', '1440'].includes(job.outputResolution) &&
           Math.min(job.videoWidth, job.videoHeight) > Number(job.outputResolution) && !job.processingSourcePath) {
         this.#store.update(jobId, { status: 'submitting' })
@@ -106,15 +106,99 @@ export class Pipeline {
         this.#store.update(jobId, { processingSourcePath: target })
         await this.#store.flush()
       }
-      taskId = await this.#submit(jobId)
-      if (!taskId) return
+      job = this.#store.get(jobId)
+      const source = job?.processingSourcePath ?? job?.sourcePath
+      if (!source) throw new Error('Job has no source video')
+      const stat = await fsp.stat(source)
+      const segmentLimit = this.#config.segmentLimitBytes ?? SEGMENT_LIMIT_BYTES
+      if (stat.size >= segmentLimit) {
+        const clips = await splitVideo(source, this.#config.sourceDir, job.token, segmentLimit)
+        if (!this.#store.get(jobId)) {
+          await Promise.all(clips.map((clip) => fsp.rm(clip.path, { force: true }).catch(() => {})))
+          return
+        }
+        const segments = clips.map((clip) => ({
+          index: clip.index,
+          inputPath: clip.path,
+          inputBytes: clip.bytes,
+          status: 'queued',
+          taskId: null,
+          resultPath: null,
+          resultBytes: null,
+          submittedAt: null,
+          completedAt: null,
+        }))
+        this.#store.update(jobId, { segments, status: 'queued' })
+        await this.#store.flush()
+        console.log(`[pipeline] job ${jobId} split into ${segments.length} segments`)
+        job = this.#store.get(jobId)
+      } else {
+        taskId = await this.#submit(jobId)
+        if (!taskId) return
+      }
     }
 
+    if (job?.segments) {
+      await this.#runSegments(jobId)
+      return
+    }
+
+    if (!taskId) taskId = this.#store.get(jobId)?.taskId ?? null
+    if (!taskId) return
     const deadline = (this.#store.get(jobId)?.submittedAt ?? Date.now()) + this.#config.jobTimeoutMs
     const output = await this.#poll(jobId, taskId, deadline)
     if (!output) return
 
     await this.#download(jobId, output.videoUrl)
+  }
+
+  async #runSegments(jobId) {
+    let job = this.#store.get(jobId)
+    if (!job?.segments?.length) throw new Error('Segmented job has no clips')
+
+    for (const original of job.segments) {
+      let segment = this.#segment(jobId, original.index)
+      if (!segment) throw new Error(`Missing segment ${original.index}`)
+      if (segment.status === 'completed' && segment.resultPath) {
+        try {
+          const stat = await fsp.stat(segment.resultPath)
+          if (stat.size > 0) continue
+        } catch {
+          this.#updateSegment(jobId, segment.index, { status: 'queued', resultPath: null, resultBytes: null, completedAt: null })
+          segment = this.#segment(jobId, segment.index)
+        }
+      }
+
+      let taskId = segment.taskId
+      if (!taskId) {
+        taskId = await this.#submitSegment(jobId, segment.index)
+        if (!taskId) return
+        segment = this.#segment(jobId, segment.index)
+      }
+
+      const deadline = (segment.submittedAt ?? Date.now()) + this.#config.jobTimeoutMs
+      const output = await this.#pollSegment(jobId, segment.index, taskId, deadline)
+      if (!output) return
+      segment = this.#segment(jobId, segment.index)
+      if (segment.status !== 'completed' || !segment.resultPath) {
+        await this.#downloadSegment(jobId, segment.index, output.videoUrl)
+        if (this.#segment(jobId, segment.index)?.status !== 'completed') return
+      }
+    }
+
+    job = this.#store.get(jobId)
+    const resultPath = path.join(this.#config.resultDir, `${job.token}.mp4`)
+    const resultInputs = job.segments.map((segment) => segment.resultPath)
+    if (resultInputs.some((file) => !file)) throw new Error('A processed segment has no output')
+    const merged = await concatVideos(resultInputs, resultPath)
+    this.#store.update(jobId, {
+      status: 'completed',
+      resultPath: merged.path,
+      resultBytes: merged.bytes,
+      completedAt: Date.now(),
+    })
+    await this.#store.flush()
+    console.log(`[pipeline] job ${jobId} completed from ${job.segments.length} segments (${(merged.bytes / 1024 / 1024).toFixed(1)} MB)`)
   }
 
   async #submit(jobId) {
@@ -147,6 +231,42 @@ export class Pipeline {
     }
   }
 
+  async #submitSegment(jobId, index) {
+    const job = this.#store.get(jobId)
+    const segment = this.#segment(jobId, index)
+    if (!job || !segment) return null
+    const submittedAt = Date.now()
+    this.#updateSegment(jobId, index, { status: 'submitting', submittedAt })
+    this.#store.update(jobId, { status: 'submitting', submittedAt: job.submittedAt ?? submittedAt })
+    const inputUrl = this.sourceUrlFor(job, segment)
+    if (!inputUrl) {
+      this.#updateSegment(jobId, index, { status: 'failed' })
+      this.#store.update(jobId, {
+        status: 'failed',
+        error: {
+          code: 'source_url_unreachable',
+          message: 'The server has no public address configured, so the processing API cannot fetch your video.',
+        },
+      })
+      return null
+    }
+
+    try {
+      const taskId = await this.#withRetry(jobId, () =>
+        submitTask(this.#config, { inputUrl, sessionId: `${job.token}-part-${String(index).padStart(4, '0')}`, areas: job.areas ?? null }),
+      )
+      this.#updateSegment(jobId, index, { taskId, status: 'processing' })
+      this.#store.update(jobId, { status: 'processing' })
+      await this.#store.flush()
+      console.log(`[pipeline] job ${jobId} segment ${index} submitted as task ${taskId} (${job.mode ?? 'auto'} mode)`)
+      return taskId
+    } catch (err) {
+      this.#updateSegment(jobId, index, { status: 'failed' })
+      this.#store.update(jobId, { status: 'failed', error: publicError(err) })
+      return null
+    }
+  }
+
   async #poll(jobId, taskId, deadline) {
     while (true) {
       if (Date.now() > deadline) {
@@ -168,6 +288,32 @@ export class Pipeline {
         return null
       }
       if (result.status === 'completed') return result
+      this.#store.update(jobId, { status: 'processing' })
+    }
+  }
+
+  async #pollSegment(jobId, index, taskId, deadline) {
+    while (true) {
+      if (Date.now() > deadline) {
+        this.#updateSegment(jobId, index, { status: 'failed' })
+        this.#store.update(jobId, {
+          status: 'failed',
+          error: { code: 'timeout', message: 'Processing took longer than expected and was given up on.' },
+        })
+        return null
+      }
+      await sleep(this.#config.pollIntervalMs)
+      if (!this.#store.get(jobId)) return null
+      let result
+      try {
+        result = await this.#withRetry(jobId, () => queryTask(this.#config, taskId))
+      } catch (err) {
+        this.#updateSegment(jobId, index, { status: 'failed' })
+        this.#store.update(jobId, { status: 'failed', error: publicError(err) })
+        return null
+      }
+      if (result.status === 'completed') return result
+      this.#updateSegment(jobId, index, { status: 'processing' })
       this.#store.update(jobId, { status: 'processing' })
     }
   }
@@ -196,6 +342,41 @@ export class Pipeline {
     }
   }
 
+  async #downloadSegment(jobId, index, videoUrl) {
+    const job = this.#store.get(jobId)
+    const segment = this.#segment(jobId, index)
+    if (!job || !segment) return
+    this.#updateSegment(jobId, index, { status: 'downloading' })
+    this.#store.update(jobId, { status: 'downloading' })
+    const target = path.join(this.#config.resultDir, `${job.token}.part-${String(index).padStart(4, '0')}.mp4`)
+    await fsp.mkdir(this.#config.resultDir, { recursive: true })
+    try {
+      const bytes = await downloadToFile(videoUrl, target, this.#config.maxUploadBytes * 2)
+      this.#updateSegment(jobId, index, { status: 'completed', resultPath: target, resultBytes: bytes, completedAt: Date.now() })
+      await this.#store.flush()
+      console.log(`[pipeline] job ${jobId} segment ${index} downloaded (${(bytes / 1024 / 1024).toFixed(1)} MB)`)
+    } catch (err) {
+      await fsp.rm(target, { force: true }).catch(() => {})
+      this.#updateSegment(jobId, index, { status: 'failed' })
+      this.#store.update(jobId, {
+        status: 'failed',
+        error: { code: 'download_failed', message: `Could not fetch the processed video: ${err.message}` },
+      })
+    }
+  }
+
+  #segment(jobId, index) {
+    return this.#store.get(jobId)?.segments?.find((item) => item.index === index) ?? null
+  }
+
+  #updateSegment(jobId, index, patch) {
+    const job = this.#store.get(jobId)
+    if (!job?.segments) return null
+    const segments = job.segments.map((item) => item.index === index ? { ...item, ...patch } : item)
+    this.#store.update(jobId, { segments })
+    return segments.find((item) => item.index === index)
+  }
+
   /** 可重试的错误退避重试；不可重试的直接抛出去。 */
   async #withRetry(jobId, fn) {
     let failures = 0
@@ -220,9 +401,10 @@ export class Pipeline {
    * 是它自己。没配 SOURCE_PUBLIC_BASE 就返回 null，让调用方给出清楚的报错，
    * 而不是提交上去等一个语焉不详的下载失败。
    */
-  sourceUrlFor(job) {
+  sourceUrlFor(job, segment = null) {
     const base = this.#config.sourcePublicBase
     if (!base) return null
+    if (segment) return `${base}/s/${job.token}.part-${String(segment.index).padStart(4, '0')}.mp4`
     return `${base}/s/${job.token}${job.processingSourcePath ? '.mp4' : job.extension}`
   }
 }

@@ -227,6 +227,10 @@ export async function createHandler(config = loadConfig()) {
       }
 
       // /s/ 是给腾讯云 MPS 取源视频的；/r/ 是给浏览器播放和下载成片的。
+      // 分段源文件使用同一个 job token 加固定宽度的内部序号，不能把路径
+      // 暴露给浏览器 API，但腾讯云需要能按段读取它。
+      const segmentMatch = /^\/s\/([0-9a-f]{24})\.part-(\d{4})\.mp4$/.exec(route)
+      if (segmentMatch) return await serveJobFile(req, res, store, 's', segmentMatch[1], url, Number(segmentMatch[2]))
       const fileMatch = /^\/([sr])\/([0-9a-f]{24})(\.[a-z0-9]{1,5})$/.exec(route)
       if (fileMatch) return await serveJobFile(req, res, store, fileMatch[1], fileMatch[2], url)
 
@@ -667,7 +671,8 @@ async function removeJob(res, store, id, session, ledger, settleJob) {
     const reservation = ledger.pendingReservations().find((item) => item.job_id === job.id)
     if (reservation) await settleJob(job.id)
   }
-  for (const file of [job.sourcePath, job.processingSourcePath, job.resultPath]) {
+  const segmentFiles = (job.segments ?? []).flatMap((segment) => [segment.inputPath, segment.resultPath])
+  for (const file of [job.sourcePath, job.processingSourcePath, job.resultPath, ...segmentFiles]) {
     if (file) await fsp.rm(file, { force: true }).catch(() => {})
   }
   store.delete(id)
@@ -675,9 +680,12 @@ async function removeJob(res, store, id, session, ledger, settleJob) {
   return sendJson(res, 200, { ok: true })
 }
 
-async function serveJobFile(req, res, store, kind, token, url) {
+async function serveJobFile(req, res, store, kind, token, url, segmentIndex = null) {
   const job = store.findByToken(token)
-  const filePath = kind === 's' ? (job?.processingSourcePath ?? job?.sourcePath) : job?.resultPath
+  const segment = segmentIndex === null ? null : job?.segments?.find((item) => item.index === segmentIndex)
+  const filePath = segment
+    ? segment.inputPath
+    : kind === 's' ? (job?.processingSourcePath ?? job?.sourcePath) : job?.resultPath
   if (!job || !filePath) {
     res.writeHead(404, { 'content-type': 'text/plain; charset=utf-8' })
     res.end('Not found')
@@ -693,7 +701,7 @@ async function serveJobFile(req, res, store, kind, token, url) {
     return undefined
   }
 
-  const ext = kind === 's' ? (job.processingSourcePath ? '.mp4' : job.extension) : '.mp4'
+  const ext = kind === 's' ? (segment || job.processingSourcePath ? '.mp4' : job.extension) : '.mp4'
   const headers = {
     'content-type': contentTypeFor(ext),
     'accept-ranges': 'bytes',
@@ -951,12 +959,20 @@ export async function sweep(config, store) {
     const busy = ACTIVE_STATUSES.includes(job.status) && job.updatedAt > fileCutoff
 
     if (stale && !busy && !job.filesPurgedAt) {
-      for (const file of [job.sourcePath, job.processingSourcePath, job.resultPath]) {
+      const segmentFiles = (job.segments ?? []).flatMap((segment) => [segment.inputPath, segment.resultPath])
+      for (const file of [job.sourcePath, job.processingSourcePath, job.resultPath, ...segmentFiles]) {
         if (file) await fsp.rm(file, { force: true }).catch(() => {})
       }
       // 记录留下，但把文件路径抹掉并打上时间戳——serializeJob
       // 据此把状态报成 expired，前端就不会再给出一个必然 404 的下载链接。
-      store.update(job.id, { sourcePath: null, processingSourcePath: null, resultPath: null, filesPurgedAt: now })
+      const scrubbedSegments = job.segments?.map((segment) => ({ ...segment, inputPath: null, resultPath: null }))
+      store.update(job.id, {
+        sourcePath: null,
+        processingSourcePath: null,
+        resultPath: null,
+        ...(scrubbedSegments ? { segments: scrubbedSegments } : {}),
+        filesPurgedAt: now,
+      })
       filesRemoved += 1
     }
 
@@ -970,7 +986,7 @@ export async function sweep(config, store) {
   for (const dir of [config.sourceDir, config.resultDir]) {
     const entries = await fsp.readdir(dir).catch(() => [])
     for (const entry of entries) {
-      const token = entry.replace(/(?:\.(?:720|1080|1440)(?:\.tmp)?)?\.[^.]+$/, '')
+      const token = /^([0-9a-f]{24})(?:\.part-\d{4})?(?:\.(?:720|1080|1440))?(?:\.tmp)?\.[^.]+$/.exec(entry)?.[1] ?? entry
       const owner = store.findByToken(token)
       // 记录还在但已经标记清过文件的，它的文件同样是孤儿。
       if (owner && !owner.filesPurgedAt) continue
