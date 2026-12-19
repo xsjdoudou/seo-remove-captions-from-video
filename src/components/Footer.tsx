@@ -41,6 +41,15 @@ export default function Footer({ onNavigate, isHome = false }: { onNavigate: (to
         <a href="https://www.aiwizard.ai/" target="_blank" rel="noopener" title="remove text from video on aiwizard">
           <img src="https://www.aiwizard.ai/badges/featured-on-aiwizard-dark.svg" alt="remove text from video featured on aiwizard, the AI tools directory" width="250" height="54" />
         </a>
+        <a href="https://best-ai.org" target="_blank" rel="noopener">
+          <img
+            src="https://best-ai.org/images/badge-best-ai-org.png"
+            srcSet="https://best-ai.org/images/badge-best-ai-org.png 1x, https://best-ai.org/images/badge-best-ai-org@2x.png 2x"
+            alt="Listed on Best-AI.org"
+            width="200"
+            height="48"
+          />
+        </a>
         {isHome && (
           <a href="https://dang.ai" target="_blank" rel="dofollow noopener" style={{ display: 'inline-block', textDecoration: 'none' }}><img src="https://assets.dang.ai/badges/dang-verified-dark.png" alt="Verified on DANG!" width="260" height="94" style={{ display: 'block', width: '260px', maxWidth: '100%', height: 'auto', border: 0, outline: 'none', textDecoration: 'none' }} /></a>
         )}
