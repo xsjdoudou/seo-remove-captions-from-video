@@ -69,6 +69,9 @@ export default function HomePage({ onNavigate }: { onNavigate: (to: string) => v
         <p className="section__lede">
           To remove text from video without cropping, the AI reconstructs the background behind subtitle-style lettering.
         </p>
+        <p className="section__more">
+          Need a focused workflow? Read the guide to <NavLink href="/remove-captions-from-video" onNavigate={onNavigate}>remove captions from video</NavLink>.
+        </p>
         <div className="cards">
           <Card icon={<LayersIcon className="card__icon" />} title="Repainted, not covered">
             The background behind the lettering is reconstructed from the surrounding frames.

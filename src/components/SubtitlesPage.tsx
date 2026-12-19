@@ -60,7 +60,27 @@ export default function SubtitlesPage({ onNavigate }: { onNavigate: (to: string)
           <p>
             This approach aims to fill the affected area rather than conceal it with a blur or discard the
             bottom of the shot. Complicated textures, quick movement, and changing light can still produce
-            imperfect results. For an overview of the same editing workspace, visit the <NavLink href="/" onNavigate={onNavigate}>video text tool</NavLink>.
+            imperfect results. For caption-specific guidance, visit the <NavLink href="/remove-captions-from-video" onNavigate={onNavigate}>caption removal page</NavLink>.
+          </p>
+        </div>
+      </section>
+
+      <section className="section section--alt">
+        <h2 className="section__title">Remove subtitle from video / subtitle remover</h2>
+        <div className="caption-copy">
+          <p>
+            A subtitle remover is useful only when the text is part of the picture. First disable the subtitle menu
+            in your player or hide every text track in your editing timeline. If the words disappear, there is no need
+            to repaint the video: export a copy without that stream. If they stay visible, the file contains hardcoded
+            subtitles and a video subtitle remover must estimate the background behind each character. This quick
+            check saves time and protects the quality of footage that already has a clean, selectable track.
+          </p>
+          <p>
+            When you remove subtitle from video, judge the result over motion rather than by one paused frame. Test a
+            line over a face, a moving object, and a detailed background, then watch the transition when the next
+            subtitle appears. Automatic detection is designed for changing subtitle bands; box selection gives you
+            more control when only one overlay should be removed. Use the smallest practical region and retain the
+            original file so you can return to it if the reconstructed area needs a different treatment.
           </p>
         </div>
       </section>
@@ -125,8 +145,8 @@ export default function SubtitlesPage({ onNavigate }: { onNavigate: (to: string)
             examples involving styled labels and social clips.
           </p>
           <p>
-            If your export contains other subtitle-style lettering, the <NavLink href="/" onNavigate={onNavigate}>main editing workspace</NavLink> offers
-            the same automatic and region-selection modes. Always choose the approach that matches the
+            If your export contains speaker labels or descriptions of sounds, the <NavLink href="/remove-captions-from-video" onNavigate={onNavigate}>caption removal guide</NavLink> explains
+            the relevant workflow. Always choose the approach that matches the
             source: a selectable stream can be switched off without modifying the visual frames.
           </p>
         </div>

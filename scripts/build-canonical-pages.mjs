@@ -49,7 +49,11 @@ for (const route of ROUTES) {
   html = replaceAttr(html, 'meta[og:description]', /(<meta\s+property="og:description"\s+content=")[\s\S]*?(")/, meta.description)
   html = replaceAttr(html, 'meta[og:url]', /(<meta\s+property="og:url"\s+content=")[\s\S]*?(")/, canonical)
   if (meta.image) {
-    html = html.replace('</head>', `  <meta property="og:image" content="${escapeAttr(meta.image)}" />\n  </head>`)
+    const dimensions = [
+      meta.imageWidth ? `  <meta property="og:image:width" content="${meta.imageWidth}" />` : '',
+      meta.imageHeight ? `  <meta property="og:image:height" content="${meta.imageHeight}" />` : '',
+    ].filter(Boolean).join('\n')
+    html = html.replace('</head>', `  <meta property="og:image" content="${escapeAttr(meta.image)}" />\n${dimensions}\n  </head>`)
   }
 
   // JSON-LD。首页的那几块由 HomePage 组件自己渲染出来了,别重复插一遍。

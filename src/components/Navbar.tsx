@@ -19,8 +19,8 @@ export default function Navbar({ route, onNavigate }: { route: string; onNavigat
           <span>{SITE_NAME}</span>
         </NavLink>
         <nav className="navbar__links" aria-label="Main">
-          <NavLink href="/" onNavigate={onNavigate} className={route === '/' ? 'is-current' : ''}>
-            Remove text
+          <NavLink href="/remove-captions-from-video" onNavigate={onNavigate} className={route === '/remove-captions-from-video' ? 'is-current' : ''}>
+            Remove captions from video
           </NavLink>
           <NavLink href="/how-it-works" onNavigate={onNavigate} className={route === '/how-it-works' ? 'is-current' : ''}>
             How it works

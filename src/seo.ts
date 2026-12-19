@@ -15,6 +15,8 @@ export interface PageMeta {
   title: string
   description: string
   image?: string
+  imageWidth?: number
+  imageHeight?: number
   /** 页面级 JSON-LD。站点级的 WebSite/SoftwareApplication 在 siteSchema 里。 */
   schema?: Record<string, unknown>[]
 }
@@ -67,7 +69,7 @@ export const SUBTITLES_FAQ: { q: string; a: string }[] = [
   },
 ]
 
-const SUBTITLES_DESCRIPTION = 'Remove subtitles from video when they are burned into the picture. AI rebuilds the background without blur or cropping. Free to try.'
+const SUBTITLES_DESCRIPTION = 'Remove subtitles from video with a free subtitle remover. This video subtitle remover rebuilds burned-in text without blur or cropping.'
 
 export const BURNED_SUBTITLES_FAQ: { q: string; a: string }[] = [
   {
@@ -142,6 +144,8 @@ const HOME_META: PageMeta = {
   description:
     'Remove text from video, including hardcoded subtitles and captions. AI rebuilds the background without cropping or adding a watermark.',
   image: SHARED_OG_IMAGE,
+  imageWidth: 1200,
+  imageHeight: 630,
   schema: [
     {
       '@context': 'https://schema.org',
@@ -186,11 +190,15 @@ const META: Record<Route, PageMeta> = {
     description:
       'A plain-English walkthrough of how burned-in subtitles are removed from video: text detection, masking, and temporal inpainting that rebuilds the background behind the letters.',
     image: SHARED_OG_IMAGE,
+    imageWidth: 1200,
+    imageHeight: 630,
   },
   '/pricing': {
     title: `Pricing | ${SITE_NAME}`,
     description: 'Compare credit packages and monthly plans for removing subtitles from video.',
     image: SHARED_OG_IMAGE,
+    imageWidth: 1200,
+    imageHeight: 630,
   },
   '/privacy': {
     title: `Privacy Policy | ${SITE_NAME}`,
@@ -204,6 +212,8 @@ const META: Record<Route, PageMeta> = {
     title: 'Remove Captions From Video — Erase Burned-In Captions Online',
     description: CAPTIONS_DESCRIPTION,
     image: `${SITE_URL}/demo/auto-after.jpg`,
+    imageWidth: 432,
+    imageHeight: 768,
     schema: [
       {
         '@context': 'https://schema.org',
@@ -226,9 +236,11 @@ const META: Record<Route, PageMeta> = {
     ],
   },
   '/remove-subtitles-from-video': {
-    title: 'Remove Subtitles From Video — Erase Hardcoded Subs Online',
+    title: 'Remove Subtitles From Video — Subtitle Remover',
     description: SUBTITLES_DESCRIPTION,
     image: `${SITE_URL}/demo/auto-after.jpg`,
+    imageWidth: 432,
+    imageHeight: 768,
     schema: [
       {
         '@context': 'https://schema.org',
@@ -254,6 +266,8 @@ const META: Record<Route, PageMeta> = {
     title: 'Remove Burned-In Subtitles — Erase Hardcoded Subs Online',
     description: BURNED_SUBTITLES_DESCRIPTION,
     image: `${SITE_URL}/demo/auto-after.jpg`,
+    imageWidth: 432,
+    imageHeight: 768,
     schema: [
       {
         '@context': 'https://schema.org',
@@ -326,8 +340,12 @@ export function applyMeta(route: Route): void {
     image.setAttribute('property', 'og:image')
     image.setAttribute('content', meta.image)
     if (!existingImage) document.head.appendChild(image)
+    setMetaProperty('og:image:width', meta.imageWidth)
+    setMetaProperty('og:image:height', meta.imageHeight)
   } else {
     existingImage?.remove()
+    document.head.querySelector('meta[property="og:image:width"]')?.remove()
+    document.head.querySelector('meta[property="og:image:height"]')?.remove()
   }
   document.head.querySelectorAll('script[type="application/ld+json"]').forEach((script) => script.remove())
   if (route !== '/') {
@@ -338,6 +356,15 @@ export function applyMeta(route: Route): void {
       document.head.appendChild(script)
     }
   }
+}
+
+function setMetaProperty(property: string, value: number | undefined): void {
+  if (value === undefined) return
+  const selector = `meta[property="${property}"]`
+  const element = document.head.querySelector(selector) ?? document.createElement('meta')
+  element.setAttribute('property', property)
+  element.setAttribute('content', String(value))
+  if (!element.parentNode) document.head.appendChild(element)
 }
 
 function setTag(selector: string, attribute: string, value: string): void {

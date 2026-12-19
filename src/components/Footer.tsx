@@ -36,7 +36,7 @@ export default function Footer({ onNavigate, isHome = false }: { onNavigate: (to
           <NavLink href="/remove-burned-in-subtitles" onNavigate={onNavigate}>Remove burned-in subtitles</NavLink>
         </nav>
         <a href="https://neeed.directory/products/removetextfromvideo?utm_source=removetextfromvideo" target="_blank" rel="noopener">
-          <img src="https://neeed.directory/badges/neeed-badge-light.svg" alt="Featured on neeed.directory" width="139" />
+          <img src="https://neeed.directory/badges/neeed-badge-light.svg" alt="Featured on neeed.directory" width="139" height="44" />
         </a>
         <a href="https://www.aiwizard.ai/" target="_blank" rel="noopener" title="remove text from video on aiwizard">
           <img src="https://www.aiwizard.ai/badges/featured-on-aiwizard-dark.svg" alt="remove text from video featured on aiwizard, the AI tools directory" width="250" height="54" />
